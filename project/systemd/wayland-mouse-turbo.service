@@ -1,0 +1,12 @@
+[Unit]
+Description=Wayland Mouse Turbo (headless)
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/wayland-mouse-turbo --headless
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

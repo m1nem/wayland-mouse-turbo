@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wayland-mouse-turbo"
+version = "0.1.0"
+description = "Same-button mouse rapidfire for Wayland/Linux using evdev + uinput"
+requires-python = ">=3.10"
+dependencies = [
+    "evdev>=1.7",
+    "PyGObject>=3.46",
+]
+
+[project.scripts]
+wayland-mouse-turbo = "wayland_mouse_turbo.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
