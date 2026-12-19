@@ -1,60 +1,143 @@
 # Wayland Mouse Turbo
 
-Same-button mouse rapidfire for Linux/Wayland. Hold a mouse button (e.g.
-`BTN_SIDE`) and the app spams that **same** button through a uinput virtual
-mouse. Native Wayland, GNOME Mutter, no X11, no xdotool.
+Same-button mouse rapidfire (turbo clicker) for Wayland compositors, built on Linux `evdev` and `uinput` with a lightweight GTK4 interface and optional headless mode.
 
-## How it works
+Instead of relying on X11 automation tools that break under Wayland, it exclusively grabs the selected physical mouse, forwards all events to a cloned `uinput` virtual device, and synthesizes press/release cycles for a single chosen trigger button while held.
 
-1. Opens the selected physical mouse (`/dev/input/eventX`).
-2. Grabs it with `EVIOCGRAB` so Mutter/libinput stop seeing the physical device.
-3. Creates a uinput virtual mouse with the same capabilities.
-4. Forwards all non-trigger events through the virtual device.
-5. On trigger press, suppresses the original event and starts the rapidfire
-   engine, which emits alternating press/release events for the **same button
-   code** on the virtual device.
-6. On trigger release, stops immediately and guarantees the virtual button is
-   released.
+## Features
 
-uinput is a kernel-level input device, not a Wayland protocol injection, so it
-works identically under X11 and Wayland.
+- **Wayland-native input pipeline** using `evdev` + `uinput` (works across Sway, Hyprland, GNOME, KDE Plasma, etc.)
+- **Feedback-loop protection** — skips its own virtual device and any `BUS_VIRTUAL` devices during enumeration
+- **Identity-based device matching** — resolves the mouse in order: `uniq` → `phys` → `name` → `/dev/input/eventX`
+- **Configurable trigger/output button**: `BTN_SIDE`, `BTN_EXTRA`, `BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE` (plus `BTN_FORWARD` / `BTN_BACK` when available)
+- **Precision rapidfire engine** with decision locking so no press fires after physical release and tracked buttons are released on teardown
+- **Pass-through mode** when disabled (does not grab the mouse while disabled and pass-through is enabled)
+- **GTK4 GUI** and **`--headless` CLI mode**
 
-## Run
+## Requirements
+
+- Linux kernel with `uinput` support (`/dev/uinput`)
+- Python **3.10+** (with `venv`)
+- `python-evdev`
+- GTK4 + GObject Introspection + PyGObject (`gi`)
+- Read/write access to `/dev/input/event*` and `/dev/uinput` (typically via the `input` group and a udev rule)
+
+> **Security note:** Membership in the `input` group grants read access to raw kernel input devices (including keyboards). Only enable it for trusted local users.
+
+## Quick Install
+
+Make the script executable and run it as your **regular user** (do not run with `sudo`; it elevates only when installing system packages or udev rules):
 
 ```bash
-wayland-mouse-turbo
+chmod +x install.sh
+./install.sh
 ```
 
-Select your mouse, the trigger button, enable rapidfire, and adjust CPS.
+What `install.sh` does:
 
-## Permissions
+1. Detects your distribution family from `/etc/os-release` (Arch/Artix/Manjaro/CachyOS/EndeavourOS, Gentoo, Debian/Ubuntu/Mint/Pop!_OS, Fedora/RHEL/CentOS/Rocky/AlmaLinux, openSUSE, Void, Alpine, Solus; prints a hint on NixOS) and installs required system packages.
+2. Copies the app to `~/.local/share/wayland-mouse-turbo/` and creates a `venv` with `--system-site-packages` (falling back to `pip install -r requirements.txt` if `evdev` is absent).
+3. Installs the executable launcher to `~/.local/bin/wayland-mouse-turbo`.
+4. Creates `~/.local/share/applications/io.github.wayland_mouse_turbo.desktop` so it appears in your app launcher.
+5. Installs `/etc/udev/rules.d/99-wayland-mouse-turbo.rules`, enables `uinput` autoloading (`/etc/modules-load.d/wayland-mouse-turbo-uinput.conf`), reloads udev rules, and adds your user to the `input` group.
 
-The app does **not** run as root. It needs:
+> If you were newly added to the `input` group, **log out and back in** (or reboot) before launching the app.
 
-- read access to `/dev/input/event*`
-- write access to `/dev/uinput`
+### Installer Options
 
-Both are provided by the `input` group + the installed udev rule.
+```bash
+./install.sh --skip-deps   # Skip distro package manager step
+./install.sh --no-udev     # Skip udev rule, uinput module and 'input' group setup
+./install.sh --with-dev    # Also install pytest (requirements-dev.txt)
+./install.sh --help        # Show all options
+```
 
-## Troubleshooting
+> **Gentoo note:** Make sure the `introspection` USE flag is enabled for `gui-libs/gtk:4`.
 
-- `Permission denied` on `/dev/uinput` → ensure `uinput` is loaded
-  (`sudo modprobe uinput`) and you are in `input` (relogin).
-- Device not listed → `sudo evtest` to confirm permissions.
-- Do **not** run under Flatpak/Snap; those sandboxes block `/dev/uinput`.
-- Stuck button after crash → the kernel auto-releases the grab when the process
-  exits; if still stuck, unplug/replug the mouse.
+### Manual Virtualenv Setup
 
-## Config file
+```bash
+python3 -m venv --system-site-packages .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+PYTHONPATH=src python -m wayland_mouse_turbo
+```
 
-`~/.config/wayland-mouse-turbo/config.json`
+## Usage
 
-## Headless systemd user service (optional)
+Launch **Wayland Mouse Turbo** from your application menu, or run from a terminal:
+
+```bash
+wayland-mouse-turbo              # Launch GTK4 GUI
+wayland-mouse-turbo --headless   # Run worker without GUI (uses saved config)
+wayland-mouse-turbo --verbose    # Enable debug logging
+```
+
+Make sure `~/.local/bin` is in your `PATH` (for example in `~/.bashrc` or `~/.zshrc`):
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+### Optional Headless Service (systemd)
+
+If you use `systemd` and already configured your mouse via the GUI:
 
 ```bash
 mkdir -p ~/.config/systemd/user
-cp "$HOME/.local/share/wayland-mouse-turbo/project/systemd/wayland-mouse-turbo.service" \
-   ~/.config/systemd/user/
+cp systemd/wayland-mouse-turbo.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now wayland-mouse-turbo.service
 ```
+
+## Configuration
+
+Settings are saved automatically to:
+
+```text
+${XDG_CONFIG_HOME:-~/.config}/wayland-mouse-turbo/config.json
+```
+
+Default fields and limits:
+
+| Key | Default | Range / Notes |
+| --- | --- | --- |
+| `device_path` | `""` | Last known `/dev/input/eventX` path |
+| `device_name` | `""` | Device name fallback |
+| `device_phys` | `""` | Physical topology identifier |
+| `device_uniq` | `""` | Unique device ID (highest match priority) |
+| `button_code` | `BTN_SIDE` (`int`) | Linux `evdev` key code for trigger and output |
+| `enabled` | `false` | Enables rapidfire engine |
+| `cps` | `15` | Clamped to `5–50` clicks per second |
+| `delay_ms` | `0` | Delay before rapidfire starts (`0–2000` ms in GUI, clamped `0–5000` ms in config) |
+| `pass_through_when_disabled` | `true` | Pass button through (and skip device grab) when disabled |
+| `press_duty` | `0.30` | Fraction of cycle button stays pressed (`0.05–0.95`, JSON-only) |
+
+## Uninstall
+
+Remove the launcher, `.desktop` entry, and application files (`~/.local/share/wayland-mouse-turbo/`):
+
+```bash
+./install.sh remove
+```
+
+To also remove your saved configuration (`~/.config/wayland-mouse-turbo/`) and the system `udev` / `modules-load.d` files installed by the script:
+
+```bash
+./install.sh remove --purge
+```
+
+*(System packages and `input` group membership are intentionally left untouched.)*
+
+## Running Tests
+
+```bash
+pip install -r requirements-dev.txt
+PYTHONPATH=src pytest
+```
+
+## Troubleshooting
+
+- **Permission denied on `/dev/input/event*` or `/dev/uinput`**: Verify `uinput` is loaded (`lsmod | grep uinput` or check `/dev/uinput` exists), verify `/etc/udev/rules.d/99-wayland-mouse-turbo.rules` is installed, and confirm `groups` includes `input` (re-login after adding).
+- **Could not grab device**: Another instance of `wayland-mouse-turbo` or another remapper (e.g. `keyd`, `input-remapper`) may already hold an exclusive grab. If the app crashes, the Linux kernel releases the grab automatically.
+- **GUI fails with `Gtk` / `gi` import error**: Ensure GTK4 and GObject Introspection bindings are installed for your Python version.

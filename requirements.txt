@@ -1,0 +1,9 @@
+# Core input/uinput dependency
+evdev>=1.6.0
+
+# GUI dependency (GTK4 bindings via GObject Introspection).
+# Recommended: install GTK4 + PyGObject from your distro package manager
+# (python-gobject / python3-gi / dev-python/pygobject) and use:
+#   python3 -m venv --system-site-packages .venv
+# Uncomment below only if building PyGObject from source via pip:
+# PyGObject>=3.42.0

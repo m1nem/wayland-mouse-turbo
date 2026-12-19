@@ -1,5 +1,5 @@
 [Unit]
-Description=Wayland Mouse Turbo (headless)
+Description=Wayland Mouse Turbo (headless rapidfire worker)
 After=graphical-session.target
 
 [Service]
