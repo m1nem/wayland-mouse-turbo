@@ -16,6 +16,16 @@ DESKTOP_DIR="$XDG_DATA_HOME/applications"
 DESKTOP_PATH="$DESKTOP_DIR/${APP_ID}.desktop"
 CONFIG_DIR="$XDG_CONFIG_HOME/$APP_NAME"
 
+SYSTEMD_USER_DIR="$XDG_CONFIG_HOME/systemd/user"
+SYSTEMD_SVC_FILE="$SYSTEMD_USER_DIR/${APP_NAME}.service"
+
+DINIT_USER_DIR="$XDG_CONFIG_HOME/dinit.d"
+DINIT_SVC_FILE="$DINIT_USER_DIR/$APP_NAME"
+DINIT_BOOT_LINK="$DINIT_USER_DIR/boot.d/$APP_NAME"
+
+RUNIT_SV_DIR="$XDG_CONFIG_HOME/runit/sv/$APP_NAME"
+S6_SV_DIR="$XDG_CONFIG_HOME/s6/sv/$APP_NAME"
+
 UDEV_SRC="$SCRIPT_DIR/udev/99-${APP_NAME}.rules"
 UDEV_DEST="/etc/udev/rules.d/99-${APP_NAME}.rules"
 MODULES_LOAD_DEST="/etc/modules-load.d/${APP_NAME}-uinput.conf"
@@ -24,6 +34,9 @@ ACTION="install"
 SKIP_DEPS=0
 NO_UDEV=0
 WITH_DEV=0
+INSTALL_SERVICE=0
+INIT_SYSTEM="auto"
+SERVICE_DIR_OVERRIDE=""
 PURGE=0
 
 info() { printf '\033[1;34m[INFO]\033[0m %s\n' "$*"; }
@@ -36,12 +49,15 @@ Usage: $(basename "$0") [COMMAND] [OPTIONS]
 
 Commands:
   install             Install $APP_NAME for the current user (default)
-  remove, uninstall   Remove launcher, .desktop entry and app files
+  remove, uninstall   Remove launcher, .desktop entry, services and app files
 
 Options:
   --skip-deps         Skip installing system packages
   --no-udev           Skip udev rule, uinput module setup and 'input' group
   --with-dev          Also install development dependencies (requirements-dev.txt)
+  --service           Install and enable headless user service (systemd/dinit/runit/s6)
+  --init SYSTEM       Init system: auto, systemd, dinit, runit, s6, none (default: auto)
+  --service-dir DIR   Override user service scandir for runit / s6
   --purge             With 'remove': also delete user config and system udev rules
   -h, --help          Show this help message
 EOF
@@ -64,6 +80,32 @@ parse_args() {
                 ;;
             --with-dev)
                 WITH_DEV=1
+                ;;
+            --service)
+                INSTALL_SERVICE=1
+                ;;
+            --init)
+                if [[ $# -lt 2 ]]; then
+                    err "Missing value for --init"
+                    exit 1
+                fi
+                INIT_SYSTEM="$2"
+                case "$INIT_SYSTEM" in
+                    auto|systemd|dinit|runit|s6|none) ;;
+                    *)
+                        err "Unsupported init system: $INIT_SYSTEM (expected: auto, systemd, dinit, runit, s6, none)"
+                        exit 1
+                        ;;
+                esac
+                shift
+                ;;
+            --service-dir)
+                if [[ $# -lt 2 ]]; then
+                    err "Missing value for --service-dir"
+                    exit 1
+                fi
+                SERVICE_DIR_OVERRIDE="$2"
+                shift
                 ;;
             --purge)
                 PURGE=1
@@ -144,6 +186,95 @@ detect_distro_family() {
             fi
             ;;
     esac
+}
+
+detect_init_system() {
+    if [[ "$INIT_SYSTEM" != "auto" ]]; then
+        echo "$INIT_SYSTEM"
+        return
+    fi
+
+    local pid1=""
+    if [[ -r /proc/1/comm ]]; then
+        pid1="$(cat /proc/1/comm 2>/dev/null || true)"
+    fi
+
+    # 1. Aktywne demony/sesje użytkownika
+    if command -v dinitctl >/dev/null 2>&1; then
+        if [[ -n "${DINIT_CS_FD:-}" || -S "${XDG_RUNTIME_DIR:-/run/user/$UID}/dinitctl" || -S "$HOME/.local/state/dinitctl" ]]; then
+            echo "dinit"
+            return
+        fi
+    fi
+    if command -v s6-svc >/dev/null 2>&1 && pgrep -u "$UID" -x s6-svscan >/dev/null 2>&1; then
+        echo "s6"
+        return
+    fi
+    if command -v sv >/dev/null 2>&1 && pgrep -u "$UID" -x runsvdir >/dev/null 2>&1; then
+        echo "runit"
+        return
+    fi
+    if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+        echo "systemd"
+        return
+    fi
+
+    # 2. PID 1
+    case "$pid1" in
+        systemd)
+            if command -v systemctl >/dev/null 2>&1; then echo "systemd"; return; fi ;;
+        dinit)
+            if command -v dinitctl >/dev/null 2>&1; then echo "dinit"; return; fi ;;
+        s6-svscan|s6-*)
+            if command -v s6-svc >/dev/null 2>&1; then echo "s6"; return; fi ;;
+        runit)
+            if command -v sv >/dev/null 2>&1; then echo "runit"; return; fi ;;
+    esac
+
+    # 3. Fallback na dostępne narzędzia CLI
+    if command -v dinitctl >/dev/null 2>&1; then echo "dinit"
+    elif command -v s6-svc >/dev/null 2>&1; then echo "s6"
+    elif command -v sv >/dev/null 2>&1; then echo "runit"
+    else echo "unknown"
+    fi
+}
+
+detect_runit_scandir() {
+    if [[ -n "$SERVICE_DIR_OVERRIDE" ]]; then
+        echo "$SERVICE_DIR_OVERRIDE"
+        return
+    fi
+    if [[ -n "${SVDIR:-}" ]]; then
+        echo "$SVDIR"
+        return
+    fi
+    local d
+    for d in "$HOME/.local/service" "$HOME/service" "$HOME/.service" "$XDG_CONFIG_HOME/runit/service"; do
+        if [[ -d "$d" ]]; then
+            echo "$d"
+            return
+        fi
+    done
+    echo "$HOME/.local/service"
+}
+
+detect_s6_scandir() {
+    if [[ -n "$SERVICE_DIR_OVERRIDE" ]]; then
+        echo "$SERVICE_DIR_OVERRIDE"
+        return
+    fi
+    if [[ -n "${S6_SCANDIR:-}" ]]; then
+        echo "$S6_SCANDIR"
+        return
+    fi
+    local d
+    for d in "$XDG_CONFIG_HOME/s6/service" "$HOME/.local/share/s6/service" "$HOME/.s6/service" "$HOME/.s6/scandir"; do
+        if [[ -d "$d" ]]; then
+            echo "$d"
+            return
+        fi
+    done
+    echo "$XDG_CONFIG_HOME/s6/service"
 }
 
 install_system_deps() {
@@ -323,6 +454,221 @@ EOF
     fi
 }
 
+install_systemd_service() {
+    info "Installing systemd user service at $SYSTEMD_SVC_FILE"
+    mkdir -p "$SYSTEMD_USER_DIR"
+    cat > "$SYSTEMD_SVC_FILE" <<EOF
+[Unit]
+Description=Wayland Mouse Turbo (headless rapidfire worker)
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart="$BIN_PATH" --headless
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+EOF
+    chmod 644 "$SYSTEMD_SVC_FILE"
+
+    if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+        systemctl --user daemon-reload || warn "systemctl --user daemon-reload failed."
+        systemctl --user enable --now "${APP_NAME}.service" || warn "Could not start ${APP_NAME}.service right now."
+    else
+        warn "systemd user session is not active; enable later with: systemctl --user enable --now ${APP_NAME}.service"
+    fi
+}
+
+install_dinit_service() {
+    local dinit_cmd="$BIN_PATH --headless"
+    if [[ "$BIN_PATH" == *" "* ]]; then
+        dinit_cmd="\"$BIN_PATH\" --headless"
+    fi
+
+    info "Installing dinit user service at $DINIT_SVC_FILE"
+    mkdir -p "$DINIT_USER_DIR"
+    cat > "$DINIT_SVC_FILE" <<EOF
+type            = process
+command         = $dinit_cmd
+smooth-recovery = true
+restart         = true
+EOF
+    chmod 644 "$DINIT_SVC_FILE"
+
+    if command -v dinitctl >/dev/null 2>&1 && dinitctl --user list >/dev/null 2>&1; then
+        dinitctl --user enable "$APP_NAME" || warn "dinitctl --user enable $APP_NAME failed."
+        dinitctl --user start "$APP_NAME" || warn "dinitctl --user start $APP_NAME failed."
+    else
+        mkdir -p "$DINIT_USER_DIR/boot.d"
+        ln -sfn "../$APP_NAME" "$DINIT_BOOT_LINK"
+        warn "User dinit instance is not reachable right now."
+        warn "Linked into $DINIT_BOOT_LINK so it starts on your next user dinit session."
+        warn "Manage manually with: dinitctl --user {start|stop|status|disable} $APP_NAME"
+    fi
+}
+
+install_runit_service() {
+    local scandir
+    scandir="$(detect_runit_scandir)"
+
+    info "Installing runit user service at $RUNIT_SV_DIR"
+    mkdir -p "$RUNIT_SV_DIR"
+    cat > "$RUNIT_SV_DIR/run" <<EOF
+#!/bin/sh
+exec 2>&1
+exec "$BIN_PATH" --headless
+EOF
+    chmod 755 "$RUNIT_SV_DIR/run"
+
+    mkdir -p "$scandir"
+    ln -sfn "$RUNIT_SV_DIR" "$scandir/$APP_NAME"
+    info "Linked into runit scandir: $scandir/$APP_NAME"
+
+    if pgrep -u "$UID" -x runsvdir >/dev/null 2>&1; then
+        info "User runsvdir detected; it will pick up the service within a few seconds."
+        info "Check status with: SVDIR=\"$scandir\" sv status $APP_NAME"
+    else
+        warn "No user runsvdir process detected for '$USER'."
+        warn "Add to your session startup: runsvdir -P \"$scandir\" &"
+        warn "Manage with: SVDIR=\"$scandir\" sv {up|down|restart|status} $APP_NAME"
+    fi
+}
+
+install_s6_service() {
+    local scandir
+    scandir="$(detect_s6_scandir)"
+
+    info "Installing s6 user service at $S6_SV_DIR"
+    mkdir -p "$S6_SV_DIR"
+    cat > "$S6_SV_DIR/run" <<EOF
+#!/bin/sh
+exec 2>&1
+exec "$BIN_PATH" --headless
+EOF
+    chmod 755 "$S6_SV_DIR/run"
+    printf '%s\n' 'longrun' > "$S6_SV_DIR/type"
+
+    mkdir -p "$scandir"
+    ln -sfn "$S6_SV_DIR" "$scandir/$APP_NAME"
+    info "Linked into s6 scandir: $scandir/$APP_NAME"
+
+    if command -v s6-svscanctl >/dev/null 2>&1 && [[ -d "$scandir/.s6-svscan" ]]; then
+        s6-svscanctl -a "$scandir" || warn "s6-svscanctl -a $scandir failed."
+        info "Triggered s6-svscan rescan. Check status with: s6-svstat \"$scandir/$APP_NAME\""
+    else
+        warn "No active s6-svscan detected at $scandir."
+        warn "Add to your session startup: s6-svscan \"$scandir\" &"
+        warn "Manage with: s6-svc {-u|-d|-r} \"$scandir/$APP_NAME\" and s6-svstat \"$scandir/$APP_NAME\""
+    fi
+}
+
+install_user_service() {
+    local init
+    init="$(detect_init_system)"
+    info "Detected init system: $init"
+
+    case "$init" in
+        systemd) install_systemd_service ;;
+        dinit)   install_dinit_service ;;
+        runit)   install_runit_service ;;
+        s6)      install_s6_service ;;
+        none)    info "Skipping service setup (--init none)." ;;
+        *)
+            warn "Could not detect a supported init system (systemd/dinit/runit/s6)."
+            warn "Re-run with --init <systemd|dinit|runit|s6> or run '$APP_NAME --headless' manually."
+            ;;
+    esac
+}
+
+remove_user_services() {
+    # 1. systemd
+    if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+        if systemctl --user is-active --quiet "${APP_NAME}.service" 2>/dev/null; then
+            info "Stopping systemd user service..."
+            systemctl --user stop "${APP_NAME}.service" || true
+        fi
+        if systemctl --user is-enabled --quiet "${APP_NAME}.service" 2>/dev/null; then
+            info "Disabling systemd user service..."
+            systemctl --user disable "${APP_NAME}.service" || true
+        fi
+    fi
+    if [[ -f "$SYSTEMD_SVC_FILE" || -L "$SYSTEMD_SVC_FILE" ]]; then
+        rm -f "$SYSTEMD_SVC_FILE"
+        if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+            systemctl --user daemon-reload || true
+        fi
+    fi
+
+    # 2. dinit (dinitctl)
+    if command -v dinitctl >/dev/null 2>&1 && dinitctl --user list >/dev/null 2>&1; then
+        dinitctl --user stop "$APP_NAME" >/dev/null 2>&1 || true
+        dinitctl --user disable "$APP_NAME" >/dev/null 2>&1 || true
+    fi
+    if [[ -L "$DINIT_BOOT_LINK" || -f "$DINIT_BOOT_LINK" ]]; then
+        info "Removing dinit boot link: $DINIT_BOOT_LINK"
+        rm -f "$DINIT_BOOT_LINK"
+    fi
+    if [[ -f "$DINIT_SVC_FILE" || -L "$DINIT_SVC_FILE" ]]; then
+        info "Removing dinit service file: $DINIT_SVC_FILE"
+        rm -f "$DINIT_SVC_FILE"
+    fi
+
+    # 3. runit
+    local seen=":" d link
+    for d in "$SERVICE_DIR_OVERRIDE" "${SVDIR:-}" "$HOME/.local/service" "$HOME/service" "$HOME/.service" "$XDG_CONFIG_HOME/runit/service"; do
+        [[ -n "$d" ]] || continue
+        case "$seen" in *":$d:"*) continue ;; esac
+        seen+="$d:"
+        link="$d/$APP_NAME"
+        if [[ -e "$link" || -L "$link" ]]; then
+            [[ -d "$d/.s6-svscan" ]] && continue
+            info "Removing runit service link: $link"
+            if command -v sv >/dev/null 2>&1; then
+                sv down "$link" >/dev/null 2>&1 || true
+                sv exit "$link" >/dev/null 2>&1 || true
+            fi
+            if [[ -L "$link" ]]; then
+                rm -f "$link"
+            elif [[ -d "$link" && "$link" == */"$APP_NAME" ]]; then
+                rm -rf "$link"
+            fi
+        fi
+    done
+    if [[ -d "$RUNIT_SV_DIR" && "$RUNIT_SV_DIR" == */"$APP_NAME" ]]; then
+        info "Removing runit service directory: $RUNIT_SV_DIR"
+        rm -rf "$RUNIT_SV_DIR"
+    fi
+
+    # 4. s6
+    seen=":"
+    for d in "$SERVICE_DIR_OVERRIDE" "${S6_SCANDIR:-}" "$XDG_CONFIG_HOME/s6/service" "$HOME/.local/share/s6/service" "$HOME/.s6/service" "$HOME/.s6/scandir"; do
+        [[ -n "$d" ]] || continue
+        case "$seen" in *":$d:"*) continue ;; esac
+        seen+="$d:"
+        link="$d/$APP_NAME"
+        if [[ -e "$link" || -L "$link" ]]; then
+            info "Removing s6 service link: $link"
+            if command -v s6-svc >/dev/null 2>&1 && [[ -d "$d/.s6-svscan" ]]; then
+                s6-svc -dx "$link" >/dev/null 2>&1 || true
+            fi
+            if [[ -L "$link" ]]; then
+                rm -f "$link"
+            elif [[ -d "$link" && "$link" == */"$APP_NAME" ]]; then
+                rm -rf "$link"
+            fi
+            if command -v s6-svscanctl >/dev/null 2>&1 && [[ -d "$d/.s6-svscan" ]]; then
+                s6-svscanctl -an "$d" >/dev/null 2>&1 || true
+            fi
+        fi
+    done
+    if [[ -d "$S6_SV_DIR" && "$S6_SV_DIR" == */"$APP_NAME" ]]; then
+        info "Removing s6 service directory: $S6_SV_DIR"
+        rm -rf "$S6_SV_DIR"
+    fi
+}
+
 setup_udev_and_permissions() {
     info "Configuring udev rule and uinput permissions..."
     if [[ -f "$UDEV_SRC" ]]; then
@@ -385,6 +731,15 @@ do_install() {
     else
         info "Skipping udev/uinput setup (--no-udev)."
     fi
+    if [[ "$INSTALL_SERVICE" -eq 1 ]]; then
+        install_user_service
+    else
+        local detected_init
+        detected_init="$(detect_init_system)"
+        if [[ "$detected_init" != "unknown" && "$detected_init" != "none" ]]; then
+            info "Optional headless user service (detected: $detected_init): ./install.sh --service"
+        fi
+    fi
     check_path
 
     info "Installation complete!"
@@ -397,15 +752,7 @@ do_remove() {
     require_non_root
     info "Removing $APP_NAME..."
 
-    if command -v systemctl >/dev/null 2>&1; then
-        if systemctl --user is-active --quiet "${APP_NAME}.service" 2>/dev/null; then
-            info "Stopping systemd user service..."
-            systemctl --user stop "${APP_NAME}.service" || true
-        fi
-        if systemctl --user is-enabled --quiet "${APP_NAME}.service" 2>/dev/null; then
-            systemctl --user disable "${APP_NAME}.service" || true
-        fi
-    fi
+    remove_user_services
 
     if pgrep -f "python.*-m wayland_mouse_turbo" >/dev/null 2>&1; then
         warn "$APP_NAME appears to be running. Close it to release any grabbed input device."

@@ -59,6 +59,7 @@ class RapidfireEngine:
         self._thread: threading.Thread | None = None
         self._state = State.IDLE
         self._physical_held = False
+        self._virtual_pressed = False
 
     @property
     def state(self) -> State:
@@ -156,7 +157,6 @@ class RapidfireEngine:
         period = self._period_ns
         press_ns = self._press_ns
         next_press = self._clock_ns()
-        pressed = False
 
         try:
             while not self._stop.is_set() and self._physical_held:
@@ -164,13 +164,13 @@ class RapidfireEngine:
                     if self._stop.is_set() or not self._physical_held:
                         break
                     self._sink.press(self._button)
-                    pressed = True
+                    self._virtual_pressed = True
 
                 if not self._sleep_until(next_press + press_ns):
                     break
 
                 self._sink.release(self._button)
-                pressed = False
+                self._virtual_pressed = False
 
                 if not self._sleep_until(next_press + period):
                     break
@@ -181,16 +181,19 @@ class RapidfireEngine:
                     next_press = now
 
         finally:
-            if pressed:
-                try:
-                    self._sink.release(self._button)
-                except Exception:
-                    log.exception("Failed to release virtual button in finally")
+            self._release_if_pressed()
 
-    def _finish(self) -> None:
-        self._set_state(State.STOPPING)
+    def _release_if_pressed(self) -> None:
+        if not self._virtual_pressed:
+            return
         try:
             self._sink.release(self._button)
         except Exception:
-            log.exception("Failed to release virtual button during finish")
+            log.exception("Failed to release virtual button")
+        finally:
+            self._virtual_pressed = False
+
+    def _finish(self) -> None:
+        self._set_state(State.STOPPING)
+        self._release_if_pressed()
         self._set_state(State.IDLE)

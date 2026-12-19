@@ -1,0 +1,4 @@
+type            = process
+command         = /bin/sh -c 'exec "$HOME/.local/bin/wayland-mouse-turbo" --headless'
+smooth-recovery = true
+restart         = true

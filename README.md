@@ -79,16 +79,49 @@ Make sure `~/.local/bin` is in your `PATH` (for example in `~/.bashrc` or `~/.zs
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-### Optional Headless Service (systemd)
+### Optional Headless User Service (`systemd`, `dinit`, `runit`, `s6`)
 
-If you use `systemd` and already configured your mouse via the GUI:
+Configure your mouse in the GUI first, then install and enable the headless background service automatically for your init system:
 
 ```bash
-mkdir -p ~/.config/systemd/user
-cp systemd/wayland-mouse-turbo.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now wayland-mouse-turbo.service
+./install.sh --service
 ```
+
+You can also force a specific init system or custom scandir (`runit` / `s6`):
+
+```bash
+./install.sh --service --init dinit
+./install.sh --service --init runit --service-dir ~/.local/service
+./install.sh --service --init s6    --service-dir ~/.config/s6/service
+```
+
+#### Manual setup & control
+
+- **systemd** (`~/.config/systemd/user/wayland-mouse-turbo.service`):
+  ```bash
+  mkdir -p ~/.config/systemd/user
+  cp systemd/wayland-mouse-turbo.service ~/.config/systemd/user/
+  systemctl --user daemon-reload
+  systemctl --user enable --now wayland-mouse-turbo.service
+  ```
+- **dinit / `dinitctl`** (`~/.config/dinit.d/wayland-mouse-turbo`):
+  ```bash
+  mkdir -p ~/.config/dinit.d
+  cp dinit/wayland-mouse-turbo ~/.config/dinit.d/
+  dinitctl --user enable wayland-mouse-turbo
+  dinitctl --user start wayland-mouse-turbo
+  ```
+  *(Status / stop / remove: `dinitctl --user {status|stop|disable} wayland-mouse-turbo`.)*
+- **runit** (`~/.config/runit/sv/wayland-mouse-turbo` → `$SVDIR`, default `~/.local/service`): ```bash mkdir -p ~/.config/runit/sv ~/.local/service cp -r runit/wayland-mouse-turbo ~/.config/runit/sv/ ln -s ~/.config/runit/sv/wayland-mouse-turbo ~/.local/service/ # Ensure `runsvdir -P ~/.local/service &` runs in your session startup SVDIR=~/.local/service sv status wayland-mouse-turbo ``` - **s6** (`~/.config/s6/sv/wayland-mouse-turbo` → `$S6_SCANDIR`, default `~/.config/s6/service`):
+  ```bash
+  mkdir -p ~/.config/s6/sv ~/.config/s6/service
+  cp -r s6/wayland-mouse-turbo ~/.config/s6/sv/
+  ln -s ~/.config/s6/sv/wayland-mouse-turbo ~/.config/s6/service/
+  # Ensure `s6-svscan ~/.config/s6/service &` runs in your session startup
+  s6-svscanctl -a ~/.config/s6/service
+  s6-svstat ~/.config/s6/service/wayland-mouse-turbo
+  ```
+  *(The installer also writes `type` = `longrun`, so the service directory can be reused in `s6-rc` user trees if desired.)*
 
 ## Configuration
 
